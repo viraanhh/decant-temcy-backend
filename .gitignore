@@ -1,0 +1,15 @@
+node_modules/
+.env
+.env.*
+!.env.example
+
+uploads/*
+!uploads/products/
+uploads/products/*
+!uploads/products/default.png
+
+!uploads/avatars/
+uploads/avatars/*
+!uploads/avatars/default-avatar.png
+
+Add-Content -Encoding ascii .gitignore "`n# Local database spreadsheet`n*.xlsx"
