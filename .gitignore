@@ -13,3 +13,5 @@ uploads/avatars/*
 !uploads/avatars/default-avatar.png
 
 Add-Content -Encoding ascii .gitignore "`n# Local database spreadsheet`n*.xlsx"
+# Local database spreadsheet
+*.xlsx
