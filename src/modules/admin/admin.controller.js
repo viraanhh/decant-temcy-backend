@@ -1,3 +1,4 @@
+const bcrypt = require('bcryptjs');
 const User = require('../auth/user.model');
 const Product = require('../products/product.model');
 const Order = require('../orders/order.model');
@@ -136,4 +137,93 @@ const getSalesReport = async (req, res) => {
   }
 };
 
-module.exports = { getDashboardStats, getAllUsers, toggleUserStatus, getAllReviews, getSalesReport };
+// Create user (SysAdmin)
+const createUser = async (req, res) => {
+  try {
+    const { full_name, email, password, phone, role } = req.body;
+    if (!full_name || !email || !password || !role) {
+      return res.status(400).json({ message: 'Nama, email, password, dan role wajib diisi' });
+    }
+
+    const existingUser = await User.findOne({ where: { email } });
+    if (existingUser) {
+      return res.status(400).json({ message: 'Email sudah terdaftar' });
+    }
+
+    const hashedPassword = await bcrypt.hash(password, 10);
+    const user = await User.create({
+      full_name,
+      email,
+      password: hashedPassword,
+      phone: phone || null,
+      role
+    });
+
+    return res.status(201).json({
+      message: 'User berhasil dibuat',
+      user: {
+        user_id: user.user_id,
+        full_name: user.full_name,
+        email: user.email,
+        role: user.role
+      }
+    });
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ message: 'Server error' });
+  }
+};
+
+// Update user (SysAdmin)
+const updateUser = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { full_name, email, role, password, phone } = req.body;
+
+    const user = await User.findByPk(id);
+    if (!user) {
+      return res.status(404).json({ message: 'User tidak ditemukan' });
+    }
+
+    if (email && email !== user.email) {
+      const existingUser = await User.findOne({ where: { email } });
+      if (existingUser) {
+        return res.status(400).json({ message: 'Email sudah digunakan oleh user lain' });
+      }
+    }
+
+    const updateData = {};
+    if (full_name) updateData.full_name = full_name;
+    if (email) updateData.email = email;
+    if (role) updateData.role = role;
+    if (phone !== undefined) updateData.phone = phone;
+    if (password) {
+      updateData.password = await bcrypt.hash(password, 10);
+    }
+
+    await user.update(updateData);
+
+    return res.status(200).json({
+      message: 'User berhasil diperbarui',
+      user: {
+        user_id: user.user_id,
+        full_name: user.full_name,
+        email: user.email,
+        role: user.role
+      }
+    });
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ message: 'Server error' });
+  }
+};
+
+module.exports = {
+  getDashboardStats,
+  getAllUsers,
+  toggleUserStatus,
+  getAllReviews,
+  getSalesReport,
+  createUser,
+  updateUser
+};

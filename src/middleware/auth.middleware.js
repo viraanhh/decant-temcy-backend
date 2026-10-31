@@ -23,4 +23,11 @@ const authorizeAdmin = (req, res, next) => {
   next();
 };
 
-module.exports = { authenticate, authorizeAdmin };
+const authorizeSysAdmin = (req, res, next) => {
+  if (req.user.role !== 'admin') {
+    return res.status(403).json({ message: 'Akses ditolak, memerlukan akses sysadmin' });
+  }
+  next();
+};
+
+module.exports = { authenticate, authorizeAdmin, authorizeSysAdmin };
