@@ -3,10 +3,16 @@ const OrderItem = require('./order_item.model');
 const Cart = require('../cart/cart.model');
 const CartItem = require('../cart/cart_item.model');
 const Product = require('../products/product.model');
-const User = require('../auth/user.model'); // Tambahkan import User
+const User = require('../auth/user.model'); 
 const { snap } = require('../../config/midtrans');
+const { restoreStockMl, adjustVials } = require('../../utils/stockMl');
 
-// Generate order code
+const { applyPaymentStatus } = require('../../utils/paymentStatus');
+
+const PAYMENT_FINISH_URL = process.env.PAYMENT_FINISH_URL || 'https://decanttemcy.app/payment/finish';
+const PAID_STATUSES = ['paid', 'processing', 'shipped', 'delivered'];
+const PAYMENT_EXPIRY_MINUTES = 60;
+
 const generateOrderCode = () => {
   const date = new Date();
   const dateStr = date.toISOString().slice(0, 10).replace(/-/g, '');
@@ -14,20 +20,37 @@ const generateOrderCode = () => {
   return `TM-${dateStr}-${random}`;
 };
 
-// Checkout (buat order dari cart)
 const checkout = async (req, res) => {
   try {
     const {
       shipping_name, shipping_phone, shipping_address, shipping_city, shipping_notes,
       delivery_method = 'delivery',
       courier, courier_service, shipping_cost = 0,
-      voucher_code, address_id
+      voucher_code, address_id, pickup_store_id, cart_item_ids
     } = req.body;
 
-    // Validasi hanya kalau delivery DAN tidak pakai address_id
+    if (!['delivery', 'pickup'].includes(delivery_method)) {
+      return res.status(400).json({ message: 'Metode pengiriman tidak valid' });
+    }
+
     if (delivery_method === 'delivery' && !address_id) {
       if (!shipping_name || !shipping_phone || !shipping_address || !shipping_city) {
         return res.status(400).json({ message: 'Data pengiriman wajib diisi' });
+      }
+    }
+
+    let pickupStore = null;
+    if (delivery_method === 'pickup') {
+      const Store = require('../stores/store.model');
+      pickupStore = pickup_store_id
+        ? await Store.findOne({ where: { store_id: pickup_store_id, is_active: true } })
+        : await Store.findOne({ where: { is_active: true }, order: [['store_id', 'ASC']] });
+      if (!pickupStore) {
+        return res.status(400).json({
+          message: pickup_store_id
+            ? 'Store pickup tidak ditemukan atau sedang tidak aktif'
+            : 'Belum ada store aktif untuk pickup'
+        });
       }
     }
 
@@ -40,9 +63,72 @@ const checkout = async (req, res) => {
       return res.status(400).json({ message: 'Keranjang kosong' });
     }
 
-    const subtotal = cart.items.reduce((sum, item) => sum + (item.price * item.quantity), 0);
+    const pk = CartItem.primaryKeyAttribute;
+    let checkoutItems = cart.items;
+    if (Array.isArray(cart_item_ids) && cart_item_ids.length > 0) {
+      const wanted = cart_item_ids.map(String);
+      checkoutItems = cart.items.filter((i) => wanted.includes(String(i[pk])));
+      if (checkoutItems.length === 0) {
+        return res.status(400).json({ message: 'Produk yang dipilih tidak ditemukan di keranjang' });
+      }
+    }
 
-    // Hitung diskon voucher
+    // Cek stok vial cukup per produk + ukuran (sebelum voucher dipakai)
+    const need = {};
+    for (const item of checkoutItems) {
+      const k = `${item.product_id}:${parseInt(item.size_ml)}`;
+      need[k] = (need[k] || 0) + item.quantity;
+    }
+    for (const [k, qty] of Object.entries(need)) {
+      const [productId, size] = k.split(':');
+      const p = await Product.findByPk(productId);
+      const have = p ? (parseInt(p[`stock_${size}ml`]) || 0) : 0;
+      if (!p || qty > have) {
+        return res.status(400).json({
+          message: `Stok ${p ? p.product_name : 'produk'} ${size}ml tidak cukup (sisa ${have} pcs)`
+        });
+      }
+    }
+
+    let shippingData;
+    if (delivery_method === 'pickup') {
+      const user = await User.findByPk(req.user.user_id);
+      shippingData = {
+        shipping_name: user.full_name,
+        shipping_phone: user.phone || '-',
+        shipping_address: `Pickup di ${pickupStore.name} — ${pickupStore.address}`,
+        shipping_city: pickupStore.city,
+        shipping_notes: shipping_notes || ''
+      };
+    } else if (address_id) {
+      const Address = require('../addresses/address.model');
+      const addr = await Address.findOne({
+        where: { address_id, user_id: req.user.user_id }
+      });
+      if (!addr) {
+        return res.status(400).json({ message: 'Alamat tidak ditemukan' });
+      }
+      shippingData = {
+        shipping_name: addr.recipient_name,
+        shipping_phone: addr.phone,
+        shipping_address: addr.detail,
+        shipping_city: addr.city,
+        shipping_notes: shipping_notes || ''
+      };
+    } else {
+      shippingData = {
+        shipping_name,
+        shipping_phone,
+        shipping_address,
+        shipping_city,
+        shipping_notes: shipping_notes || ''
+      };
+    }
+
+    const shippingCostValue = delivery_method === 'delivery' ? (parseInt(shipping_cost) || 0) : 0;
+
+    const subtotal = checkoutItems.reduce((sum, item) => sum + (item.price * item.quantity), 0);
+
     let discount_amount = 0;
     if (voucher_code) {
       const Voucher = require('../vouchers/voucher.model');
@@ -65,47 +151,7 @@ const checkout = async (req, res) => {
       }
     }
 
-    const total_price = subtotal + parseInt(shipping_cost) - discount_amount;
-
-    // Ambil data shipping
-    let shippingData = {
-      shipping_name,
-      shipping_phone,
-      shipping_address,
-      shipping_city,
-      shipping_notes: shipping_notes || ''
-    };
-
-    // Override kalau pakai address_id
-    if (address_id) {
-      const Address = require('../addresses/address.model');
-      const addr = await Address.findOne({
-        where: { address_id, user_id: req.user.user_id }
-      });
-      if (addr) {
-        shippingData = {
-          shipping_name: addr.recipient_name,
-          shipping_phone: addr.phone,
-          shipping_address: addr.detail,
-          shipping_city: addr.city,
-          shipping_notes: shipping_notes || ''
-        };
-      } else {
-        return res.status(400).json({ message: 'Alamat tidak ditemukan' });
-      }
-    }
-
-    // Kalau pickup, override shipping data
-    if (delivery_method === 'pickup') {
-      const user = await User.findByPk(req.user.user_id);
-      shippingData = {
-        shipping_name: user.full_name,
-        shipping_phone: user.phone || '-',
-        shipping_address: 'Pickup di toko',
-        shipping_city: 'Semarang',
-        shipping_notes: ''
-      };
-    }
+    const total_price = subtotal + shippingCostValue - discount_amount;
 
     const order = await Order.create({
       user_id: req.user.user_id,
@@ -113,14 +159,15 @@ const checkout = async (req, res) => {
       total_price,
       ...shippingData,
       delivery_method,
+      pickup_store_id: pickupStore ? pickupStore.store_id : null,
       courier: delivery_method === 'delivery' ? courier : null,
       courier_service: delivery_method === 'delivery' ? courier_service : null,
-      shipping_cost: delivery_method === 'delivery' ? parseInt(shipping_cost) : 0,
+      shipping_cost: shippingCostValue,
       voucher_code: voucher_code || null,
       discount_amount
     });
 
-    for (const item of cart.items) {
+    for (const item of checkoutItems) {
       const product = await Product.findByPk(item.product_id);
       await OrderItem.create({
         order_id: order.order_id,
@@ -131,9 +178,12 @@ const checkout = async (req, res) => {
         quantity: item.quantity,
         price: item.price
       });
+      
+      // Kurangi stok vial ukuran yang dibeli, stock_ml ikut dihitung ulang
+      await adjustVials(product, item.size_ml, -item.quantity, item.quantity);
     }
 
-    await CartItem.destroy({ where: { cart_id: cart.cart_id } });
+    await CartItem.destroy({ where: { cart_id: cart.cart_id, [pk]: checkoutItems.map((i) => i[pk]) } });
 
     return res.status(201).json({ message: 'Order berhasil dibuat', order });
   } catch (err) {
@@ -142,7 +192,6 @@ const checkout = async (req, res) => {
   }
 };
 
-// Get my orders
 const getMyOrders = async (req, res) => {
   try {
     const orders = await Order.findAll({
@@ -156,7 +205,6 @@ const getMyOrders = async (req, res) => {
   }
 };
 
-// Get single order (Ditambahkan include User untuk detail)
 const getOrder = async (req, res) => {
   try {
     const order = await Order.findOne({
@@ -167,17 +215,25 @@ const getOrder = async (req, res) => {
       ]
     });
     if (!order) return res.status(404).json({ message: 'Order tidak ditemukan' });
-    return res.status(200).json({ order });
+
+    const data = order.toJSON();
+    if (order.pickup_store_id) {
+      const Store = require('../stores/store.model');
+      data.pickup_store = await Store.findByPk(order.pickup_store_id, {
+        attributes: ['store_id', 'name', 'city', 'address', 'phone', 'maps_url']
+      });
+    }
+    return res.status(200).json({ order: data });
   } catch (err) {
     return res.status(500).json({ message: 'Server error' });
   }
 };
 
-// Cancel Order
 const cancelOrder = async (req, res) => {
   try {
     const order = await Order.findOne({
-      where: { order_id: req.params.id, user_id: req.user.user_id }
+      where: { order_id: req.params.id, user_id: req.user.user_id },
+      include: [{ model: OrderItem, as: 'items' }]
     });
     if (!order) return res.status(404).json({ message: 'Order tidak ditemukan' });
 
@@ -187,6 +243,7 @@ const cancelOrder = async (req, res) => {
     }
 
     await order.update({ status: 'cancelled' });
+    await restoreStockMl(order.items);
 
     // Notifikasi
     const Notification = require('../notification/notification.model');
@@ -204,7 +261,7 @@ const cancelOrder = async (req, res) => {
   }
 };
 
-// Generate Midtrans payment token
+// Generate / lanjutkan pembayaran Midtrans (Snap, QRIS)
 const createPayment = async (req, res) => {
   try {
     const order = await Order.findOne({
@@ -214,57 +271,134 @@ const createPayment = async (req, res) => {
 
     if (!order) return res.status(404).json({ message: 'Order tidak ditemukan' });
     if (order.status !== 'pending') {
-      return res.status(400).json({ message: 'Order sudah dibayar' });
+      return res.status(400).json({ message: 'Pesanan ini sudah dibayar atau tidak bisa dibayar lagi' });
+    }
+
+    // Lanjutkan pembayaran: pakai ulang transaksi yang masih berlaku
+    if (order.payment_redirect_url && order.payment_expires_at && new Date(order.payment_expires_at) > new Date()) {
+      return res.status(200).json({
+        token: order.payment_token,
+        redirect_url: order.payment_redirect_url,
+        midtrans_order_id: order.midtrans_order_id,
+        reused: true
+      });
+    }
+
+    // Transaksi lama bisa saja sudah dibayar sebelum kedaluwarsa: periksa dulu
+    if (order.midtrans_order_id) {
+      try {
+        const prev = await snap.transaction.status(order.midtrans_order_id);
+        await applyPaymentStatus(order, prev.transaction_status, prev.fraud_status);
+      } catch (err) {
+        // 404: metode bayar belum pernah dipilih, aman dilanjutkan
+      }
+      if (order.status !== 'pending') {
+        return res.status(400).json({ message: 'Pesanan ini sudah dibayar atau tidak bisa dibayar lagi' });
+      }
     }
 
     const user = await User.findByPk(req.user.user_id);
 
-    // Map item produk ke dalam item_details Midtrans
-    let itemDetails = order.items.map(item => ({
+    const itemDetails = order.items.map((item) => ({
       id: String(item.product_id),
       price: item.price,
       quantity: item.quantity,
-      name: `${item.product_name} (${item.size_ml}ml)`
+      name: `${item.product_name} (${item.size_ml}ml)`.slice(0, 50)
     }));
 
-    // Tambahkan ongkir ke item_details agar totalnya sama persis dengan gross_amount
     if (order.shipping_cost && order.shipping_cost > 0) {
+      itemDetails.push({ id: 'SHIPPING_COST', price: parseInt(order.shipping_cost), quantity: 1, name: 'Biaya Pengiriman' });
+    }
+
+    if (order.discount_amount && order.discount_amount > 0) {
       itemDetails.push({
-        id: 'SHIPPING_COST',
-        price: parseInt(order.shipping_cost),
+        id: 'VOUCHER_DISCOUNT',
+        price: -parseInt(order.discount_amount),
         quantity: 1,
-        name: 'Biaya Pengiriman'
+        name: `Diskon voucher ${order.voucher_code || ''}`.trim().slice(0, 50)
       });
     }
 
+    const midtransOrderId = `${order.order_code}-${Date.now()}`;
+
     const parameter = {
-      transaction_details: {
-        order_id: `${order.order_code}-${Date.now()}`,
-        gross_amount: order.total_price
-      },
+      transaction_details: { order_id: midtransOrderId, gross_amount: order.total_price },
       customer_details: {
         first_name: user.full_name,
         email: user.email,
         phone: user.phone || '08000000000'
       },
       item_details: itemDetails,
-      enabled_payments: ['qris']
+      enabled_payments: ['other_qris', 'gopay'],
+      expiry: { unit: 'minutes', duration: PAYMENT_EXPIRY_MINUTES },
+      callbacks: { finish: PAYMENT_FINISH_URL }
     };
 
     const transaction = await snap.createTransaction(parameter);
+    await order.update({
+      midtrans_order_id: midtransOrderId,
+      payment_token: transaction.token,
+      payment_redirect_url: transaction.redirect_url,
+      payment_expires_at: new Date(Date.now() + PAYMENT_EXPIRY_MINUTES * 60 * 1000)
+    });
 
     return res.status(200).json({
       token: transaction.token,
       redirect_url: transaction.redirect_url,
-      midtrans_order_id: parameter.transaction_details.order_id
+      midtrans_order_id: midtransOrderId
     });
   } catch (err) {
-    console.error('Midtrans error:', err);
+    console.error('Midtrans error:', err?.ApiResponse || err.message || err);
     return res.status(500).json({ message: 'Gagal membuat pembayaran' });
   }
 };
 
-// Upload bukti pembayaran
+// Cek status pembayaran ke Midtrans (dipakai aplikasi saat webhook tidak bisa menjangkau server)
+const getPaymentStatus = async (req, res) => {
+  try {
+    const order = await Order.findOne({
+      where: { order_id: req.params.id, user_id: req.user.user_id },
+      include: [{ model: OrderItem, as: 'items' }]
+    });
+    if (!order) return res.status(404).json({ message: 'Order tidak ditemukan' });
+
+    let midtrans = null;
+    if (order.status === 'pending' && order.midtrans_order_id) {
+      try {
+        midtrans = await snap.transaction.status(order.midtrans_order_id);
+        await applyPaymentStatus(order, midtrans.transaction_status, midtrans.fraud_status);
+      } catch (err) {
+        // 404 berarti pembeli belum memilih metode bayar di halaman Midtrans: masih menunggu
+        const notFound = err?.httpStatusCode == 404 || String(err?.message || '').includes('404');
+        if (!notFound) console.error('Midtrans status error:', err?.message || err);
+      }
+    }
+
+    // Batas waktu lewat tapi masih pending (mis. QRIS tidak pernah dipilih): batalkan dan kembalikan stok
+    if (
+      order.status === 'pending' && order.payment_expires_at &&
+      new Date(order.payment_expires_at).getTime() + 60 * 1000 < Date.now()
+    ) {
+      await applyPaymentStatus(order, 'expire');
+    }
+
+    const base = snap.apiConfig?.isProduction ? 'https://api.midtrans.com' : 'https://api.sandbox.midtrans.com';
+
+    return res.status(200).json({
+      status: order.status,
+      paid: PAID_STATUSES.includes(order.status),
+      transaction_status: midtrans?.transaction_status || null,
+      qr_url: midtrans?.transaction_id && order.status === 'pending'
+        ? `${base}/v2/qris/${midtrans.transaction_id}/qr-code`
+        : null,
+      expires_at: order.payment_expires_at || null
+    });
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ message: 'Server error' });
+  }
+};
+
 const uploadPaymentProof = async (req, res) => {
   try {
     const order = await Order.findOne({
@@ -292,7 +426,6 @@ const uploadPaymentProof = async (req, res) => {
   }
 };
 
-// Admin: get all orders (Ditambahkan Include User untuk list)
 const getAllOrders = async (req, res) => {
   try {
     const { status, page = 1, limit = 10 } = req.query;
@@ -316,21 +449,42 @@ const getAllOrders = async (req, res) => {
   }
 };
 
-// Admin: update status order
 const updateOrderStatus = async (req, res) => {
   try {
     const { status } = req.body;
-    const order = await Order.findByPk(req.params.id);
+    const allowed = ['pending', 'paid', 'processing', 'shipped', 'delivered', 'cancelled'];
+    if (!allowed.includes(status)) {
+      return res.status(400).json({ message: 'Status tidak valid' });
+    }
+
+    const order = await Order.findByPk(req.params.id, {
+      include: [{ model: OrderItem, as: 'items' }]
+    });
     if (!order) return res.status(404).json({ message: 'Order tidak ditemukan' });
+
+    const previousStatus = order.status;
+
+    // Pesanan batal sudah mengembalikan stok, jangan dihidupkan lagi
+    if (previousStatus === 'cancelled' && status !== 'cancelled') {
+      return res.status(400).json({ message: 'Pesanan yang sudah dibatalkan tidak dapat diubah lagi' });
+    }
 
     await order.update({ status });
 
+    // Batal -> kembalikan stok vial (sekali saja)
+    if (status === 'cancelled' && previousStatus !== 'cancelled') {
+      await restoreStockMl(order.items);
+    }
+
     // Kirim notifikasi otomatis
     const Notification = require('../notification/notification.model');
+    const isPickup = order.delivery_method === 'pickup';
     const statusMessages = {
       paid: { title: 'Pembayaran Dikonfirmasi', message: `Pembayaran pesanan ${order.order_code} telah dikonfirmasi admin.` },
       processing: { title: 'Pesanan Diproses', message: `Pesanan ${order.order_code} sedang diproses oleh tim kami.` },
-      shipped: { title: 'Pesanan Dikirim!', message: `Pesanan ${order.order_code} telah dikirim. Segera sampai di tangan kamu!` },
+      shipped: isPickup
+        ? { title: 'Pesanan Siap Diambil!', message: `Pesanan ${order.order_code} sudah siap diambil di toko. Hubungi store untuk konfirmasi waktu pengambilan.` }
+        : { title: 'Pesanan Dikirim!', message: `Pesanan ${order.order_code} telah dikirim. Segera sampai di tangan kamu!` },
       delivered: { title: 'Pesanan Selesai', message: `Pesanan ${order.order_code} telah diterima. Terima kasih telah berbelanja!` },
       cancelled: { title: 'Pesanan Dibatalkan', message: `Pesanan ${order.order_code} telah dibatalkan.` }
     };
@@ -346,11 +500,12 @@ const updateOrderStatus = async (req, res) => {
 
     return res.status(200).json({ message: 'Status order berhasil diupdate', order });
   } catch (err) {
+    console.error(err);
     return res.status(500).json({ message: 'Server error' });
   }
 };
 
 module.exports = {
   checkout, getMyOrders, getOrder, uploadPaymentProof,
-  getAllOrders, updateOrderStatus, createPayment, cancelOrder
+  getAllOrders, updateOrderStatus, createPayment, cancelOrder, getPaymentStatus
 };

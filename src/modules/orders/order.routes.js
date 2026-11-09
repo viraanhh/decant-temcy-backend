@@ -2,7 +2,7 @@ const express = require('express');
 const router = express.Router();
 const {
   checkout, getMyOrders, getOrder, uploadPaymentProof,
-  getAllOrders, updateOrderStatus, createPayment, cancelOrder
+  getAllOrders, updateOrderStatus, createPayment, cancelOrder, getPaymentStatus
 } = require('./order.controller');
 const { authenticate, authorizeAdmin } = require('../../middleware/auth.middleware');
 const { midtransWebhook } = require('./webhook.controller');
@@ -30,6 +30,7 @@ router.get('/my-orders', getMyOrders);
 router.get('/my-orders/:id', getOrder);
 router.post('/my-orders/:id/payment-proof', upload.single('payment_proof'), uploadPaymentProof);
 router.post('/my-orders/:id/create-payment', createPayment);
+router.get('/my-orders/:id/payment-status', getPaymentStatus);
 router.put('/my-orders/:id/cancel', cancelOrder);
 
 // Admin

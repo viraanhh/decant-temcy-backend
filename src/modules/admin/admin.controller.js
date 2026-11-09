@@ -1,4 +1,3 @@
-const bcrypt = require('bcryptjs');
 const User = require('../auth/user.model');
 const Product = require('../products/product.model');
 const Order = require('../orders/order.model');
@@ -44,51 +43,6 @@ const getDashboardStats = async (req, res) => {
   }
 };
 
-// Get all users
-const getAllUsers = async (req, res) => {
-  try {
-    const { page = 1, limit = 10, search } = req.query;
-    const offset = (parseInt(page) - 1) * parseInt(limit);
-    const { Op } = require('sequelize');
-
-    const where = { role: 'customer' };
-    if (search) {
-      where[Op.or] = [
-        { full_name: { [Op.iLike]: `%${search}%` } },
-        { email: { [Op.iLike]: `%${search}%` } }
-      ];
-    }
-
-    const { count, rows } = await User.findAndCountAll({
-      where,
-      attributes: { exclude: ['password', 'google_id'] },
-      order: [['createdAt', 'DESC']],
-      limit: parseInt(limit),
-      offset
-    });
-
-    return res.status(200).json({ total: count, users: rows });
-  } catch (err) {
-    return res.status(500).json({ message: 'Server error' });
-  }
-};
-
-// Toggle user active status
-const toggleUserStatus = async (req, res) => {
-  try {
-    const user = await User.findByPk(req.params.id);
-    if (!user) return res.status(404).json({ message: 'User tidak ditemukan' });
-
-    await user.update({ is_active: !user.is_active });
-    return res.status(200).json({
-      message: `User berhasil ${user.is_active ? 'diaktifkan' : 'dinonaktifkan'}`,
-      user
-    });
-  } catch (err) {
-    return res.status(500).json({ message: 'Server error' });
-  }
-};
-
 // Get all reviews (admin)
 const getAllReviews = async (req, res) => {
   try {
@@ -96,6 +50,7 @@ const getAllReviews = async (req, res) => {
     const offset = (parseInt(page) - 1) * parseInt(limit);
 
     const { count, rows } = await Review.findAndCountAll({
+      where: { is_active: true },
       include: [
         { model: User, as: 'user', attributes: ['full_name'] },
         { model: Product, as: 'product', attributes: ['product_name', 'brand'] }
@@ -119,7 +74,7 @@ const getSalesReport = async (req, res) => {
 
     const where = { status: 'delivered' };
     if (start_date && end_date) {
-      where.createdAt = { [Op.between]: [new Date(start_date), new Date(end_date)] };
+      where.createdAt = { [Op.between]: [new Date(start_date), new Date(end_date + 'T23:59:59')] };
     }
 
     const orders = await Order.findAll({
@@ -128,90 +83,25 @@ const getSalesReport = async (req, res) => {
       order: [['createdAt', 'DESC']]
     });
 
-    const totalRevenue = orders.reduce((sum, order) => sum + order.total_price, 0);
-    const totalOrders = orders.length;
+    // HPP per item: cost_price_per_ml produk (sama seperti website)
+    const productIds = [...new Set(orders.flatMap((o) => (o.items || []).map((i) => i.product_id)))];
+    const products = productIds.length
+      ? await Product.findAll({ where: { product_id: productIds }, attributes: ['product_id', 'cost_price_per_ml'] })
+      : [];
+    const costMap = new Map(products.map((p) => [p.product_id, p.cost_price_per_ml]));
 
-    return res.status(200).json({ totalRevenue, totalOrders, orders });
-  } catch (err) {
-    return res.status(500).json({ message: 'Server error' });
-  }
-};
-
-// Create user (SysAdmin)
-const createUser = async (req, res) => {
-  try {
-    const { full_name, email, password, phone, role } = req.body;
-    if (!full_name || !email || !password || !role) {
-      return res.status(400).json({ message: 'Nama, email, password, dan role wajib diisi' });
-    }
-
-    const existingUser = await User.findOne({ where: { email } });
-    if (existingUser) {
-      return res.status(400).json({ message: 'Email sudah terdaftar' });
-    }
-
-    const hashedPassword = await bcrypt.hash(password, 10);
-    const user = await User.create({
-      full_name,
-      email,
-      password: hashedPassword,
-      phone: phone || null,
-      role
+    const plainOrders = orders.map((o) => {
+      const data = o.toJSON();
+      data.items = (data.items || []).map((it) => ({
+        ...it,
+        product: { cost_price_per_ml: costMap.get(it.product_id) ?? 0 }
+      }));
+      return data;
     });
 
-    return res.status(201).json({
-      message: 'User berhasil dibuat',
-      user: {
-        user_id: user.user_id,
-        full_name: user.full_name,
-        email: user.email,
-        role: user.role
-      }
-    });
-  } catch (err) {
-    console.error(err);
-    return res.status(500).json({ message: 'Server error' });
-  }
-};
+    const totalRevenue = orders.reduce((sum, o) => sum + parseFloat(o.total_price), 0);
 
-// Update user (SysAdmin)
-const updateUser = async (req, res) => {
-  try {
-    const { id } = req.params;
-    const { full_name, email, role, password, phone } = req.body;
-
-    const user = await User.findByPk(id);
-    if (!user) {
-      return res.status(404).json({ message: 'User tidak ditemukan' });
-    }
-
-    if (email && email !== user.email) {
-      const existingUser = await User.findOne({ where: { email } });
-      if (existingUser) {
-        return res.status(400).json({ message: 'Email sudah digunakan oleh user lain' });
-      }
-    }
-
-    const updateData = {};
-    if (full_name) updateData.full_name = full_name;
-    if (email) updateData.email = email;
-    if (role) updateData.role = role;
-    if (phone !== undefined) updateData.phone = phone;
-    if (password) {
-      updateData.password = await bcrypt.hash(password, 10);
-    }
-
-    await user.update(updateData);
-
-    return res.status(200).json({
-      message: 'User berhasil diperbarui',
-      user: {
-        user_id: user.user_id,
-        full_name: user.full_name,
-        email: user.email,
-        role: user.role
-      }
-    });
+    return res.status(200).json({ totalOrders: orders.length, totalRevenue, orders: plainOrders });
   } catch (err) {
     console.error(err);
     return res.status(500).json({ message: 'Server error' });
@@ -220,10 +110,6 @@ const updateUser = async (req, res) => {
 
 module.exports = {
   getDashboardStats,
-  getAllUsers,
-  toggleUserStatus,
   getAllReviews,
-  getSalesReport,
-  createUser,
-  updateUser
+  getSalesReport
 };

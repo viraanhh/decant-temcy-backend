@@ -17,14 +17,14 @@ const authenticate = (req, res, next) => {
 };
 
 const authorizeAdmin = (req, res, next) => {
-  if (req.user.role !== 'admin') {
+  if (req.user.role !== 'admin' && req.user.role !== 'sysadmin') {
     return res.status(403).json({ message: 'Akses ditolak, bukan admin' });
   }
   next();
 };
 
 const authorizeSysAdmin = (req, res, next) => {
-  if (req.user.role !== 'admin') {
+  if (req.user.role !== 'sysadmin') {
     return res.status(403).json({ message: 'Akses ditolak, memerlukan akses sysadmin' });
   }
   next();
