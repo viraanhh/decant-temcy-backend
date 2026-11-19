@@ -1,42 +1,57 @@
 const Product = require('../modules/products/product.model');
 
-const SIZES = [1, 2, 3, 5];
+// ml yang dipakai satu baris pesanan/keranjang: ukuran x jumlah
+const mlOf = (item) => (parseInt(item.size_ml) || 0) * (parseInt(item.quantity) || 0);
 
-// Hitung stock_ml (total ml dari semua vial) + naikkan stock_ml_initial kalau kurang.
-// `vials` = object berisi stock_1ml, stock_2ml, stock_3ml, stock_5ml.
-// Rumus: 1ml x jumlah + 2ml x jumlah + 3ml x jumlah + 5ml x jumlah
-const mlFields = (vials, currentInitial = 0) => {
-  const total = SIZES.reduce((sum, s) => sum + s * (parseInt(vials[`stock_${s}ml`]) || 0), 0);
-  const initial = parseFloat(currentInitial) || 0;
-  return { stock_ml: total, stock_ml_initial: Math.max(initial, total) };
-};
-
-// Tambah/kurangi stok vial satu ukuran, lalu sinkronkan stock_ml & sold_count.
-// delta negatif = terjual, positif = dikembalikan (order batal).
-const adjustVials = async (product, size_ml, delta, soldDelta = 0) => {
-  const size = parseInt(size_ml);
-  if (!SIZES.includes(size)) return;
-
-  const key = `stock_${size}ml`;
-  const next = Math.max(0, (parseInt(product[key]) || 0) + delta);
-  const vials = { ...product.get(), [key]: next };
-
-  await product.update({
-    [key]: next,
-    sold_count: Math.max(0, (product.sold_count || 0) + soldDelta),
-    ...mlFields(vials, product.stock_ml_initial)
+// Total ml yang dibutuhkan per produk (semua ukuran dihitung bersama)
+const mlNeededByProduct = (items = []) => {
+  const need = {};
+  items.forEach((it) => {
+    need[it.product_id] = (need[it.product_id] || 0) + mlOf(it);
   });
+  return need;
 };
 
-// Kembalikan stok vial saat order dibatalkan.
-// `items` = order.items (OrderItem[]). Panggil HANYA sekali per order,
-// yaitu saat status berubah menjadi 'cancelled'.
-const restoreStockMl = async (items = []) => {
+// Kembalikan pesan error kalau stok tidak cukup, atau null kalau aman
+const checkStockMl = async (items = []) => {
+  const need = mlNeededByProduct(items);
+  for (const [productId, ml] of Object.entries(need)) {
+    const p = await Product.findByPk(productId);
+    if (!p || p.is_active === false) return 'Produk tidak ditemukan';
+    const have = parseFloat(p.stock_ml) || 0;
+    if (have < 1) return `Stok ${p.product_name} habis`;
+    if (ml > have) {
+      return `Stok ${p.product_name} tidak cukup (sisa ${have} ml, dibutuhkan ${ml} ml)`;
+    }
+  }
+  return null;
+};
+
+// Kurangi stok (ml) dan tambah jumlah terjual
+const deductStockMl = async (items = []) => {
   for (const item of items) {
-    const product = await Product.findByPk(item.product_id);
-    if (!product) continue;
-    await adjustVials(product, item.size_ml, item.quantity, -item.quantity);
+    const p = await Product.findByPk(item.product_id);
+    if (!p) continue;
+    const next = Math.max(0, (parseFloat(p.stock_ml) || 0) - mlOf(item));
+    await p.update({
+      stock_ml: next,
+      sold_count: (p.sold_count || 0) + (parseInt(item.quantity) || 0)
+    });
   }
 };
 
-module.exports = { mlFields, adjustVials, restoreStockMl };
+// Kembalikan stok (ml) saat pesanan batal/kedaluwarsa. Panggil sekali per pesanan.
+const restoreStockMl = async (items = []) => {
+  for (const item of items) {
+    const p = await Product.findByPk(item.product_id);
+    if (!p) continue;
+    const next = (parseFloat(p.stock_ml) || 0) + mlOf(item);
+    await p.update({
+      stock_ml: next,
+      stock_ml_initial: Math.max(parseFloat(p.stock_ml_initial) || 0, next),
+      sold_count: Math.max(0, (p.sold_count || 0) - (parseInt(item.quantity) || 0))
+    });
+  }
+};
+
+module.exports = { mlOf, checkStockMl, deductStockMl, restoreStockMl };

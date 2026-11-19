@@ -4,16 +4,20 @@ const Product = require('../products/product.model');
 
 const itemPk = CartItem.primaryKeyAttribute;
 
-// Helper: get price by size
+// Helper: get price by size (termasuk ukuran 10ml)
 const getPriceBySizeMl = (product, size_ml) => {
-  const priceMap = { 1: product.price_1ml, 2: product.price_2ml, 3: product.price_3ml, 5: product.price_5ml };
+  const priceMap = { 1: product.price_1ml, 2: product.price_2ml, 3: product.price_3ml, 5: product.price_5ml, 10: product.price_10ml };
   return priceMap[size_ml] || 0;
 };
 
-// Helper: stok vial per ukuran
-const getStockBySize = (product, size_ml) => {
-  const stockMap = { 1: product.stock_1ml, 2: product.stock_2ml, 3: product.stock_3ml, 5: product.stock_5ml };
-  return parseInt(stockMap[size_ml]) || 0;
+const stockMlOf = (product) => parseFloat(product.stock_ml) || 0;
+
+// ml yang sudah ada di keranjang untuk produk ini (semua ukuran), kecuali satu baris
+const mlInCart = async (cartId, productId, excludeItemId = null) => {
+  const lines = await CartItem.findAll({ where: { cart_id: cartId, product_id: productId } });
+  return lines
+    .filter((l) => excludeItemId === null || String(l[itemPk]) !== String(excludeItemId))
+    .reduce((sum, l) => sum + (parseInt(l.size_ml) || 0) * (parseInt(l.quantity) || 0), 0);
 };
 
 // Item hanya boleh diakses pemilik keranjangnya
@@ -40,7 +44,7 @@ const getCart = async (req, res) => {
   }
 };
 
-// Add to cart: validasi stok per ukuran botol
+// Add to cart: validasi sisa ml, semua baris produk yang sama dihitung bersama
 const addToCart = async (req, res) => {
   try {
     const { product_id } = req.body;
@@ -62,11 +66,6 @@ const addToCart = async (req, res) => {
     const price = getPriceBySizeMl(product, size_ml);
     if (!price) return res.status(400).json({ message: 'Ukuran tidak tersedia' });
 
-    const availableStock = getStockBySize(product, size_ml);
-    if (availableStock <= 0) {
-      return res.status(400).json({ message: `Stok botol ${size_ml}ml habis` });
-    }
-
     let cart = await Cart.findOne({ where: { user_id: req.user.user_id } });
     if (!cart) cart = await Cart.create({ user_id: req.user.user_id });
 
@@ -75,9 +74,16 @@ const addToCart = async (req, res) => {
     });
 
     const newQty = (existingItem ? existingItem.quantity : 0) + quantity;
-    if (newQty > availableStock) {
-      return res.status(400).json({
-        message: `Jumlah melebihi stok. Stok botol ${size_ml}ml tersedia: ${availableStock} pcs`
+    const otherMl = await mlInCart(cart.cart_id, product_id, existingItem ? existingItem[itemPk] : null);
+    
+    const stock = stockMlOf(product);
+    if (stock < 1) return res.status(400).json({ message: 'Stok produk habis' });
+
+    const totalRequestedMl = (size_ml * newQty) + otherMl;
+
+    if (totalRequestedMl > stock) {
+      return res.status(400).json({ 
+        message: `Stok tidak mencukupi. Sisa stok tersedia: ${Math.max(0, stock - otherMl)} ml` 
       });
     }
 
@@ -94,7 +100,7 @@ const addToCart = async (req, res) => {
   }
 };
 
-// Update quantity: validasi stok per ukuran botol
+// Update quantity: validasi sisa ml
 const updateCartItem = async (req, res) => {
   try {
     const quantity = parseInt(req.body.quantity);
@@ -112,10 +118,16 @@ const updateCartItem = async (req, res) => {
 
     const product = await Product.findByPk(item.product_id);
     if (product) {
-      const availableStock = getStockBySize(product, item.size_ml);
-      if (quantity > availableStock) {
-        return res.status(400).json({
-          message: `Jumlah melebihi stok. Stok botol ${item.size_ml}ml tersedia: ${availableStock} pcs`
+      const otherMl = await mlInCart(item.cart_id, item.item_product_id || item.product_id, item[itemPk]);
+      const stock = stockMlOf(product);
+      if (stock < 1) return res.status(400).json({ message: 'Stok produk habis' });
+
+      const size_ml = parseInt(item.size_ml);
+      const totalRequestedMl = (size_ml * quantity) + otherMl;
+
+      if (totalRequestedMl > stock) {
+        return res.status(400).json({ 
+          message: `Stok tidak mencukupi. Sisa stok tersedia: ${Math.max(0, stock - otherMl)} ml` 
         });
       }
     }

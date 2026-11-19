@@ -4,7 +4,7 @@ const { Op } = require('sequelize');
 const Product = require('../products/product.model');
 
 const CV_ENDPOINT =
-  process.env.CV_ENDPOINT_URL || 'http://10.131.91.104:8001/scan';
+  process.env.CV_ENDPOINT_URL || 'http://10.131.131.47:8001/scan';
 
 const scanImage = async (req, res) => {
   try {
@@ -97,7 +97,7 @@ const scanImage = async (req, res) => {
         ? 'Pemindaian gambar terlalu lama.'
         : err.code === 'ECONNREFUSED'
           ? 'Layanan pemindaian offline. Pastikan Python CV berjalan.'
-          : 'Gagal memproses gambar. Periksa layanan CV dan coba lagi.';
+          : 'Gagal memproses gambar. Layanan tidak tersedia.';
 
     return res.status(502).json({ message });
   }

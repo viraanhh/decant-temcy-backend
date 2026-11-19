@@ -3,6 +3,7 @@ const Product = require('../products/product.model');
 const Order = require('../orders/order.model');
 const OrderItem = require('../orders/order_item.model');
 const Review = require('../reviews/review.model');
+const SystemConfig = require('../sysadmin/system_config.model');
 const sequelize = require('../../config/database');
 
 // Dashboard stats
@@ -83,7 +84,6 @@ const getSalesReport = async (req, res) => {
       order: [['createdAt', 'DESC']]
     });
 
-    // HPP per item: cost_price_per_ml produk (sama seperti website)
     const productIds = [...new Set(orders.flatMap((o) => (o.items || []).map((i) => i.product_id)))];
     const products = productIds.length
       ? await Product.findAll({ where: { product_id: productIds }, attributes: ['product_id', 'cost_price_per_ml'] })
@@ -108,8 +108,31 @@ const getSalesReport = async (req, res) => {
   }
 };
 
+// --- KONTAK & SOSMED ---
+const getAdminContacts = async (req, res) => {
+  try {
+    const config = await SystemConfig.findByPk('ADMIN_CONTACTS');
+    const data = config && config.value ? JSON.parse(config.value) : { whatsapp: '', instagram: '' };
+    return res.status(200).json(data);
+  } catch (err) {
+    return res.status(500).json({ message: 'Server error' });
+  }
+};
+
+const updateAdminContacts = async (req, res) => {
+  try {
+    const { whatsapp, instagram } = req.body;
+    await SystemConfig.upsert({
+      key: 'ADMIN_CONTACTS',
+      value: JSON.stringify({ whatsapp: whatsapp || '', instagram: instagram || '' }),
+      updated_by: req.user.user_id
+    });
+    return res.status(200).json({ message: 'Kontak berhasil diperbarui' });
+  } catch (err) {
+    return res.status(500).json({ message: 'Server error' });
+  }
+};
+
 module.exports = {
-  getDashboardStats,
-  getAllReviews,
-  getSalesReport
+  getDashboardStats, getAllReviews, getSalesReport, getAdminContacts, updateAdminContacts
 };

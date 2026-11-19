@@ -74,9 +74,9 @@ const register = async (req, res) => {
       });
     }
 
-    if (password.length < 6) {
+    if (password.length < 8) {
       return res.status(400).json({
-        message: 'Password minimal 6 karakter',
+        message: 'Password minimal 8 karakter',
       });
     }
 

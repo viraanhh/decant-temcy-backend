@@ -1,15 +1,8 @@
-const Product = require('../modules/products/product.model');
 const Notification = require('../modules/notification/notification.model');
-const { restoreStockMl, adjustVials } = require('./stockMl');
+const { restoreStockMl, deductStockMl } = require('./stockMl');
 
 // Ambil kembali stok untuk pesanan yang sempat dibatalkan lalu ternyata dibayar
-const reserveStock = async (items = []) => {
-  for (const item of items) {
-    const product = await Product.findByPk(item.product_id);
-    if (!product) continue;
-    await adjustVials(product, item.size_ml, -item.quantity, item.quantity);
-  }
-};
+const reserveStock = (items = []) => deductStockMl(items);
 
 // `order` harus sudah memuat items. Aman dipanggil berulang (idempotent).
 const applyPaymentStatus = async (order, transactionStatus, fraudStatus) => {

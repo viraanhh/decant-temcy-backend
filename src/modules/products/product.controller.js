@@ -1,13 +1,9 @@
-
 const { Op } = require('sequelize');
 const Product = require('./product.model');
-const { mlFields } = require('../../utils/stockMl');
 const reloadCVData = require('../cv/cv.reload.service');
 
-const STOCK_MIN_TOTAL = 10;
-const SIZES = [1, 2, 3, 5];
-const totalStock = (p) =>
-  SIZES.reduce((sum, s) => sum + (p[`stock_${s}ml`] || 0), 0);
+const LOW_STOCK_ML = 20; // sisa ml sampai angka ini dianggap menipis
+const stockOf = (p) => parseFloat(p.stock_ml) || 0;
 
 // Tempelkan rata-rata rating dan jumlah ulasan aktif ke tiap produk
 const withRatings = async (rows) => {
@@ -42,58 +38,32 @@ const withRatings = async (rows) => {
   });
 };
 
+// Atur sisa stok (ml) produk (admin)
 const updateStock = async (req, res) => {
   try {
-    const updates = {};
-
-    for (const s of SIZES) {
-      const val = req.body[`stock_${s}ml`];
-
-      if (val === undefined || val === null || val === '') continue;
-
-      const num = Number(val);
-
-      if (!Number.isInteger(num) || num < 0) {
-        return res.status(400).json({
-          message: `Stok ${s}ml tidak valid`
-        });
-      }
-
-      updates[`stock_${s}ml`] = num;
-    }
-
-    if (Object.keys(updates).length === 0) {
-      return res.status(400).json({
-        message: 'Minimal satu ukuran stok harus diisi'
-      });
+    const raw = req.body.stock_ml;
+    const ml = Number(raw);
+    
+    if (raw === undefined || raw === null || raw === '' || !Number.isFinite(ml) || ml < 0) {
+      return res.status(400).json({ message: 'Stok (ml) tidak valid' });
     }
 
     const product = await Product.findByPk(req.params.id);
-
-    if (!product) {
-      return res.status(404).json({
-        message: 'Produk tidak ditemukan'
-      });
-    }
-
-    // stock_ml dan stock_ml_initial dihitung ulang dari stok per ukuran
-    const merged = { ...product.get(), ...updates };
+    if (!product) return res.status(404).json({ message: 'Produk tidak ditemukan' });
 
     await product.update({
-      ...updates,
-      ...mlFields(merged, product.stock_ml_initial)
+      stock_ml: ml,
+      stock_ml_initial: Math.max(parseFloat(product.stock_ml_initial) || 0, ml)
     });
-
-    return res.status(200).json({
-      message: 'Stok berhasil diperbarui',
-      product
-    });
+    
+    return res.status(200).json({ message: 'Stok berhasil diperbarui', product });
   } catch (err) {
     console.error(err);
     return res.status(500).json({ message: 'Server error' });
   }
 };
 
+// Daftar produk untuk inventori (admin, termasuk produk nonaktif)
 const getAllProductsAdmin = async (req, res) => {
   try {
     const { search, stock } = req.query;
@@ -101,35 +71,32 @@ const getAllProductsAdmin = async (req, res) => {
     const limit = Math.min(parseInt(req.query.limit) || 15, 500);
 
     const where = {};
-
     if (search) {
       where[Op.or] = [
         { product_name: { [Op.iLike]: `%${search}%` } },
-        { brand: { [Op.iLike]: `%${search}%` } }
+        { brand: { [Op.iLike]: `%${search}%` } },
       ];
     }
 
     const all = await Product.findAll({
       where,
-      order: [['brand', 'ASC'], ['product_name', 'ASC']]
+      order: [['brand', 'ASC'], ['product_name', 'ASC']],
     });
 
+    // Habis = kurang dari 1 ml. Menipis = 1 sampai LOW_STOCK_ML. Aman = di atasnya.
     const summary = {
-      habis: all.filter((p) => totalStock(p) <= 0).length,
-      menipis: all.filter(
-        (p) => totalStock(p) > 0 && totalStock(p) <= STOCK_MIN_TOTAL
-      ).length,
-      aman: all.filter((p) => totalStock(p) > STOCK_MIN_TOTAL).length
+      habis: all.filter((p) => stockOf(p) < 1).length,
+      menipis: all.filter((p) => stockOf(p) >= 1 && stockOf(p) <= LOW_STOCK_ML).length,
+      aman: all.filter((p) => stockOf(p) > LOW_STOCK_ML).length,
     };
 
     const filters = {
-      habis: (p) => totalStock(p) <= 0,
-      menipis: (p) =>
-        totalStock(p) > 0 && totalStock(p) <= STOCK_MIN_TOTAL,
-      restock: (p) => totalStock(p) <= STOCK_MIN_TOTAL,
-      aman: (p) => totalStock(p) > STOCK_MIN_TOTAL
+      habis: (p) => stockOf(p) < 1,
+      menipis: (p) => stockOf(p) >= 1 && stockOf(p) <= LOW_STOCK_ML,
+      restock: (p) => stockOf(p) <= LOW_STOCK_ML,
+      aman: (p) => stockOf(p) > LOW_STOCK_ML,
     };
-
+    
     const filtered = filters[stock] ? all.filter(filters[stock]) : all;
 
     return res.status(200).json({
@@ -137,7 +104,7 @@ const getAllProductsAdmin = async (req, res) => {
       page,
       totalPages: Math.max(Math.ceil(filtered.length / limit), 1),
       products: filtered.slice((page - 1) * limit, page * limit),
-      summary
+      summary,
     });
   } catch (err) {
     console.error(err);

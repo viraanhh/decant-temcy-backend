@@ -55,6 +55,7 @@ const seedProducts = async () => {
       price_2ml: row['price_2ml'] ? parseInt(row['price_2ml']) : 0,
       price_3ml: row['price_3ml'] ? parseInt(row['price_3ml']) : 0,
       price_5ml: row['price_5ml'] ? parseInt(row['price_5ml']) : 0,
+      price_10ml: row['price_10ml'] ? parseInt(row['price_10ml']) : null,
       stock_ml: row['stock_ml'] ? parseFloat(row['stock_ml']) : 0,
       sold_count: row['sold_count'] ? parseInt(row['sold_count']) : 0,
       weight_g: row['weight_g'] ? String(row['weight_g']) : '50gram',
