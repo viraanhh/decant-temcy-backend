@@ -6,7 +6,7 @@ node_modules/
 uploads/*
 !uploads/products/
 uploads/products/*
-!uploads/products/default.png
+!uploads/products/default.jpg
 
 !uploads/avatars/
 uploads/avatars/*

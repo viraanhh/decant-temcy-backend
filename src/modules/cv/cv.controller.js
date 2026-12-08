@@ -4,7 +4,7 @@ const { Op } = require('sequelize');
 const Product = require('../products/product.model');
 
 const CV_ENDPOINT =
-  process.env.CV_ENDPOINT_URL || 'http://10.131.131.47:8001/scan';
+  process.env.CV_ENDPOINT_URL || 'http://10.131.228.149:8001/scan';
 
 const scanImage = async (req, res) => {
   try {

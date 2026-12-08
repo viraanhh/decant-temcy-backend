@@ -60,7 +60,7 @@ const seedProducts = async () => {
       sold_count: row['sold_count'] ? parseInt(row['sold_count']) : 0,
       weight_g: row['weight_g'] ? String(row['weight_g']) : '50gram',
       is_active: row['is_active'] === 1,
-      image_filename: row['image_filename'] || 'default.png'
+      image_filename: row['image_filename'] || 'default.jpg'
     }));
 
     await Product.bulkCreate(products, { ignoreDuplicates: true });

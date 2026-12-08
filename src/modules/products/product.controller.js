@@ -243,7 +243,7 @@ const createProduct = async (req, res) => {
   try {
     const product = await Product.create({
       ...req.body,
-      image_filename: req.file ? req.file.filename : 'default.png'
+      image_filename: req.file ? req.file.filename : 'default.jpg'
     });
 
     // Reload CV tanpa menggagalkan penyimpanan produk

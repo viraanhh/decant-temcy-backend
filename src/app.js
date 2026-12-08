@@ -48,7 +48,7 @@ app.use('/uploads', express.static('uploads'));
 const path = require('path');
 
 app.get('/uploads/products/:filename', (req, res) => {
-  res.sendFile(path.resolve('uploads/products/default.png'), (err) => {
+  res.sendFile(path.resolve('uploads/products/default.jpg'), (err) => {
     if (err && !res.headersSent) res.status(404).json({ message: 'Gambar tidak ditemukan' });
   });
 });

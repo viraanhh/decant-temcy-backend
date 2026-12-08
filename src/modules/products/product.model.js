@@ -37,7 +37,7 @@ const Product = sequelize.define('Product', {
   sold_count: { type: DataTypes.INTEGER, defaultValue: 0 },
   weight_g: { type: DataTypes.STRING(20) },
   is_active: { type: DataTypes.BOOLEAN, defaultValue: true },
-  image_filename: { type: DataTypes.STRING(255), defaultValue: 'default.png' }
+  image_filename: { type: DataTypes.STRING(255), defaultValue: 'default.jpg' }
 }, {
   tableName: 'products',
   timestamps: true

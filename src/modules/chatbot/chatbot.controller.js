@@ -1,7 +1,7 @@
 const axios = require('axios');
 
 const AI_ENDPOINT =
-  process.env.AI_ENDPOINT_URL || 'http://10.131.123.50:8000/api/chat';
+  process.env.AI_ENDPOINT_URL || 'http://10.131.229.105:8000/api/chat';
 
 const AI_API_KEY = process.env.AI_API_KEY;
 
